@@ -1,0 +1,8 @@
+# Real infrastructure data - never commit
+*.real.*
+.env
+secrets/
+
+# OS / editor
+.DS_Store
+*.swp
