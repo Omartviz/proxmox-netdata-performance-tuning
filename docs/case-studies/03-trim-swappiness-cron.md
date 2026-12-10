@@ -29,7 +29,7 @@ for id in $(pct list | awk 'NR>1{print $1}'); do pct fstrim "$id"; done
 
 ### Made weekly
 
-[`config/pct-fstrim.cron`](../../config/pct-fstrim.cron), Sundays at 03:00.
+[`config/pct-fstrim.cron`](../../config/pct-fstrim.cron), Sundays at 04:00 (originally 03:00; moved in [case study 10](10-backups-and-restore-kit.md) so it no longer overlaps the weekly backup).
 
 ## The cron bug
 

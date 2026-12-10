@@ -1,6 +1,6 @@
 # Proxmox + Netdata Performance Tuning
 
-Measured performance tuning of a single-node Proxmox VE home server: CPU power, disk writes and monitoring overhead, before and after every change.
+Measured performance tuning of a single-node Proxmox VE home server: CPU power, disk writes and monitoring overhead, before and after every change. Part 2 makes it resilient: alerting, a UPS with ordered shutdown, a memory-starved NAS fixed, weekly backups and a tested restore kit.
 
 The point of this project is not the final configuration. It is the method: **measure, change one thing, measure again with the same command, and let the data overrule the hypothesis.** Several of my hypotheses were wrong, and they are documented here on purpose.
 
@@ -21,6 +21,17 @@ The point of this project is not the final configuration. It is the method: **me
 | Weekly TRIM for LXC volumes | none | weekly cron | thin pool 8.18% → 7.93% on first run |
 | Lab VM without desktop / USB tablet | 372 MB RAM in guest | 274 MB | CPU unchanged (see what I got wrong) |
 
+**Part 2: resilience**
+
+| Change | Before | After | How it was measured |
+|---|---|---|---|
+| Alerts to the phone | none | **16**, each one tested or reasoned through | Real outages; loaded alert count after every change |
+| UPS awareness | none | Alert in ~10 s; host and NAS shut down in order on low battery | Planned test (50 s on battery) and a real 24 s outage |
+| NAS swap on its HDD | 296 MB | **0** | `/proc/swaps`, after boot and after a night |
+| NAS disk sleep, night window | 53% of the time | **68%**, longest stretch 2 h 55 min | DSM `scemd.log` + a custom I/O tracer |
+| Guest backups | none | Weekly, 3.8 GB, failure alerts | `vzdump` logs; simulated failure |
+| Rebuild from scratch | manual | One idempotent script, 11 steps | 3 stubbed scenarios + all ✔ on the live server |
+
 Final state: Netdata gives per-second (now per-2-second) visibility of the host and every guest, with ML anomaly detection, for under 1% of the machine's total CPU and no extra log writes to the SSD.
 
 ---
@@ -35,7 +46,8 @@ Final state: Netdata gives per-second (now per-2-second) visibility of the host 
 | Storage | Kingston KC600 256 GB SATA SSD (LVM-thin for guests) |
 | Hypervisor | Proxmox VE 9.3.1, kernel 7.0.14-32-pve |
 | Guests | 6 unprivileged LXC containers (DNS filtering, VPN subnet router, password manager, static web server, small web app, lab controller) and 1 VM (Linux certification practice lab) |
-| Power | Portable power station acting as UPS, shared with the rest of the home network |
+| Power | Portable power station (EcoFlow RIVER 3 Plus) acting as UPS over USB, shared with the rest of the home network |
+| Backup target | Synology DS220j, 484 MB RAM, single 4 TB 5400 rpm SMR disk |
 | Monitoring | Netdata Agent 2.13.0 (stable channel, native packages, local dashboard only, telemetry off) |
 
 ---
@@ -81,6 +93,13 @@ Each one follows the same format: hypothesis → change → result → verdict.
 5. [Netdata CPU overhead](docs/case-studies/05-netdata-cpu.md): finding the expensive plugin with data, 13.05% → 7.46% of a core.
 6. [Netdata disk writes](docs/case-studies/06-netdata-disk-writes.md): two wrong suspects before finding that Netdata's **logs**, not its metrics, cost ≈2 GiB/day.
 
+**Part 2: resilience**
+
+7. [Alerting to Telegram](docs/case-studies/07-telegram-alerting.md): 16 alerts routed by role, tested with real outages, and two configuration bugs caught by checking actual state.
+8. [A power station as a real UPS](docs/case-studies/08-ups-nut-ecoflow.md): Debian's NUT did not recognise it; a source-built driver protected with `dpkg-divert`; the NAS as a client; confirmed by a real outage.
+9. [A NAS that could not sleep](docs/case-studies/09-nas-memory-and-spindown.md): the culprit found with block-level tracing, memory pressure fixed with zram, and a tracer that does not wake the disk it watches.
+10. [Backups and a restore kit](docs/case-studies/10-backups-and-restore-kit.md): weekly guest and host backups with failure alerts, and an idempotent script verified in three scenarios.
+
 ---
 
 ## What I got wrong
@@ -98,6 +117,11 @@ These are hypotheses the data rejected. I keep them because they are the most us
 | My first baseline vs. later samples was a fair comparison | Baseline was taken at 01:41 with the household asleep; later samples were mid-morning. Different conditions, not a controlled comparison. |
 | The anomaly view failed because of the phone | It fails in Safari/WebKit (which every iOS browser uses) and works in Chrome. |
 | My weekly TRIM cron job was correct | `/etc/cron.d` runs with a minimal `PATH` that does not include `/usr/sbin`, so `pct` would not have been found. Fixed before it ever ran. |
+| Unlisted Netdata roles would stay silent | They fell back to the default recipient: my phone. The default had to be set to `disabled`. |
+| An alert template on `ping.host_packet_loss` meant "the VPN router" | It meant every ping chart. Adding an internet ping tripled it; the restore kit's alert count (18 of 16) caught it. |
+| The power station reported ~35 minutes of runtime | The raw value was in minutes, not seconds, and meaningless on mains anyway. |
+| Stopping the NAS's support service would bring night wake-ups near zero | The count barely moved. Sleep got longer and the ultra-short wake-ups disappeared; memory pressure was the real problem. |
+| Scheduling the backup at Sunday 03:00 was safe | It collided with the weekly TRIM job. Moved TRIM to 04:00. |
 
 ---
 
@@ -120,9 +144,10 @@ Endurance was never at risk. The investigation was still worth doing because a m
 docs/
   baseline.md              Initial measurements
   case-studies/            One file per change
-  screenshots/             Netdata captures
-scripts/                   Measurement scripts used throughout
-config/                    The configuration files that were applied
+  screenshots/             Netdata, Telegram and NAS captures
+scripts/                   Measurement scripts used throughout, plus the NAS I/O tracer
+config/                    The configuration files that were applied (config/nas/: NAS boot task)
+restore-kit/               Idempotent script that rebuilds the host (config file not included)
 ```
 
 ## Reproduce it
@@ -135,6 +160,7 @@ sudo scripts/cgroup-cpu.sh system.slice/netdata.service  # CPU of a service incl
 sudo scripts/disk-writes.sh sda 300                      # whole-disk write rate
 sudo scripts/cgroup-writes.sh 300                        # top writers by service / container
 sudo scripts/vm-cpu.sh 106 60                            # host CPU used by a VM
+sh scripts/nas-io-tracer.sh sdb                          # on the NAS: log what wakes the disk (writes to /tmp only)
 ```
 
 ## Not measured
@@ -142,3 +168,5 @@ sudo scripts/vm-cpu.sh 106 60                            # host CPU used by a VM
 - RAPL after the Netdata tuning (only cgroup CPU was re-measured).
 - Total disk writes after the log fix. The removed source was measured directly (≈2 GiB/day → 0); the total is estimated to return to roughly the 1.1 GiB/day baseline.
 - Wall power per device. The power station meter covers the whole shelf.
+- UPS runtime under full load (requires a real low-battery shutdown).
+- A full restore drill on spare hardware. The kit and the backups were each tested separately.
